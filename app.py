@@ -36,7 +36,7 @@ cfg = load_config(overrides={"seed": int(seed), "data.partition": part, "data.al
 go = sb.button("▶ Run experiment", type="primary", width="stretch", disabled=not algos)
 saved = sorted(glob.glob("results/*_seed*.json"))
 if saved and sb.button("Load saved runs", width="stretch"):
-    for p in saved: runs[os.path.basename(p).split("_seed")[0] + " (saved)"] = History.load(p)
+    for p in saved: runs[os.path.basename(p).split("_seed")[0]] = History.load(p)
 
 # ---------- live run ----------
 if go:
@@ -97,7 +97,7 @@ with t_fair:
 
 with t_rep:
     st.write("Download the full experiment: metrics, charts and configuration.")
-    cfg_used = st.session_state.get("cfg", cfg); only = {k: v for k, v in runs.items() if not k.endswith("(saved)")} or runs
+    only = runs; cfg_used = next(iter(runs.values())).cfg
     st.download_button("Download HTML report", build_html(only, cfg_used), "fedrobust_report.html", "text/html")
     st.download_button("Download round metrics (CSV)", pd.concat([v.rdf().assign(algo=k) for k, v in runs.items()]).to_csv(index=False), "rounds.csv", "text/csv")
     st.download_button("Download client log (CSV)", pd.concat([v.cdf().assign(algo=k) for k, v in runs.items()]).to_csv(index=False), "clients.csv", "text/csv")

@@ -1,0 +1,9 @@
+torch>=2.1
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+plotly>=5.18
+streamlit>=1.50
+pyyaml>=6.0
+pytest>=7.4
+mlflow>=2.9   # optional: only used with --mlflow

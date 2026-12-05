@@ -1,0 +1,50 @@
+seed: 42
+data:
+  n_samples: 12000
+  n_classes: 10
+  dim: 32
+  test_frac: 0.2
+  n_clients: 20
+  partition: label        # iid | label | quantity | feature | concept | mixed
+  alpha: 0.3              # Dirichlet concentration (smaller = more skew)
+  feature_shift: 0.8
+  concept_frac: 0.3       # fraction of clients with swapped labels (concept / mixed)
+  noisy_frac: 0.0         # fraction of clients with corrupted labels
+  noise_rate: 0.3
+model:
+  hidden: 64
+train:
+  rounds: 30
+  frac: 0.5               # client participation per round
+  epochs: 2
+  batch_size: 32
+  lr: 0.05
+  selection: random       # random | loss (power-of-choice)
+algo:
+  name: fedavg            # fedavg | fedprox | scaffold | fednova | fedadam | fedhaa
+  mu: 0.05                # FedProx proximal weight
+  server_lr: null         # null = algorithm default
+  beta1: 0.9
+  beta2: 0.99
+  tau: 0.001
+  beta: 1.0               # FedHAA: divergence penalty
+  gamma: 0.5              # FedHAA: loss (fairness) boost
+  size_power: 0.5         # FedHAA: sub-linear dataset-size weighting
+  cap: 0.35               # FedHAA: max weight any one client may hold
+comms:
+  topk: 1.0               # fraction of coordinates kept (1.0 = dense)
+  bits: 32                # quantization bits (32 = none)
+  error_feedback: true
+  bandwidth_mbps: 10.0
+  latency_ms: 50.0
+  fail_prob: 0.0
+  retries: 2
+  deadline_s: null        # drop clients slower than this (simulated seconds)
+system:
+  dropout: 0.0
+  straggler_frac: 0.0
+  join_frac: 0.0          # fraction of clients that join late
+  join_round: 10
+  byz_frac: 0.0
+  byz_attack: signflip    # signflip | noise
+  byz_scale: 2.0

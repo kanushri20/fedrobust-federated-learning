@@ -1,0 +1,114 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,enumitem,xcolor,microtype,tikz,listings}
+\usepackage[colorlinks=true,linkcolor=teal!60!black,urlcolor=teal!60!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\definecolor{ink}{HTML}{0F4C5C}
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{gray!8},frame=single,rulecolor=\color{gray!40},breaklines=true}
+\newtheorem{definition}{Definition}\newtheorem{lemma}{Lemma}\newtheorem{proposition}{Proposition}
+\newtheorem{conjecture}{Conjecture}\newtheorem{theorem}{Theorem}
+\newcommand{\E}{\mathbb{E}}\newcommand{\norm}[1]{\lVert #1\rVert}\newcommand{\R}{\mathbb{R}}
+\title{\textbf{FedRobust: Technical Documentation}\\[4pt]\large A Federated Learning Simulator, Benchmark and Heterogeneity-Aware Aggregation Study}
+\author{FedRobust Project}\date{\today}
+\begin{document}\maketitle
+\begin{abstract}
+FedRobust is a single-process federated learning (FL) simulator written in PyTorch. It implements five reference optimizers (FedAvg, FedProx, SCAFFOLD, FedNova, FedAdam) and a proposed adaptive aggregator, FedHAA, under controlled non-IID data, communication limits, unreliable clients and Byzantine attacks. This document specifies the mathematical problem, each algorithm, the simulation model, the evaluation protocol and the software design. \textbf{FedHAA is a research hypothesis: no convergence guarantee is claimed and empirical benefit must be established by the multi-seed protocol in Section~\ref{sec:eval}.}
+\end{abstract}
+\tableofcontents\newpage
+
+\section{Problem formulation}
+There are $N$ clients; client $k$ holds $n_k$ examples drawn from distribution $\mathcal{P}_k$, $n=\sum_k n_k$, $p_k=n_k/n$. The global objective is
+\begin{equation}F(w)=\sum_{k=1}^{N}p_kF_k(w),\qquad F_k(w)=\frac1{n_k}\sum_{(x,y)\in\mathcal D_k}\ell(w;x,y).\end{equation}
+Data never leave clients; only model updates $\Delta_k^t=w_k^{t,\tau_k}-w^t$ are sent. Each round $t$ the server samples a set $S_t$ of $\lceil \rho N_t\rceil$ available clients (participation rate $\rho$), clients run $\tau_k$ local SGD steps
+\begin{equation}w_k^{t,j+1}=w_k^{t,j}-\eta\,\nabla\ell(w_k^{t,j};\xi),\qquad w_k^{t,0}=w^t,\end{equation}
+and the server aggregates the updates of the clients that actually delivered (dropouts, failed uploads and late clients are excluded).
+
+\section{Non-IID data model}
+Write $\mathcal P_k(x,y)=\mathcal P_k(y)\,\mathcal P_k(x\mid y)$. Heterogeneity types are:
+\begin{center}\small\begin{tabular}{@{}lll@{}}\toprule Type & What differs & Simulator mode\\\midrule
+Label skew & $\mathcal P_k(y)$ & \texttt{label} (Dirichlet)\\
+Quantity skew & $n_k$ & \texttt{quantity}\\
+Feature skew & $\mathcal P_k(x\mid y)$ (shift/scale of $x$) & \texttt{feature}\\
+Concept shift & $\mathcal P_k(y\mid x)$ (label swap) & \texttt{concept}\\
+Mixed & label + feature + concept & \texttt{mixed}\\
+Noisy labels & random flips at rate $r$ on a client subset & \texttt{noisy\_frac}\\\bottomrule\end{tabular}\end{center}
+\paragraph{Dirichlet partition.} For each class $c$ draw $q_c\sim\mathrm{Dir}(\alpha\mathbf 1_N)$ and give client $k$ the fraction $q_{c,k}$ of class $c$. Small $\alpha$ (e.g.\ $0.1$) yields clients with one or two dominant classes; $\alpha\to\infty$ recovers IID. Sampling is repeated until every client has at least 15 examples.
+\begin{definition}[Gradient divergence]At $w$, client $k$ has divergence $\delta_k(w)=\norm{\nabla F_k(w)-\nabla F(w)}$. The local objectives are $(G,B)$-dissimilar if $\sum_k p_k\norm{\nabla F_k(w)}^2\le G^2+B^2\norm{\nabla F(w)}^2$.\end{definition}
+\paragraph{Client drift.} With $\tau_k>1$ local steps, $w_k^{t,\tau_k}$ moves toward the minimiser of $F_k$ rather than $F$, so $\sum_kp_k\Delta_k^t$ is a biased estimate of the global descent direction; the bias grows with $\tau_k$, $\eta$ and $\delta_k$.
+
+\section{Algorithms}
+Let $\mathcal U_t\subseteq S_t$ be the delivering clients and $\bar p_k=n_k/\sum_{j\in\mathcal U_t}n_j$.
+\begin{description}[leftmargin=0pt]
+\item[FedAvg.] $w^{t+1}=w^t+\sum_{k\in\mathcal U_t}\bar p_k\Delta_k^t$.
+\item[FedProx.] Local objective $F_k(w)+\frac\mu2\norm{w-w^t}^2$, i.e.\ gradient $\nabla\ell+\mu(w-w^t)$; limits drift. Aggregation as FedAvg.
+\item[SCAFFOLD.] Server control variate $c$, client variates $c_k$. Local gradient $g-c_k+c$. After training, $c_k^+=c_k-c+\frac{w^t-w_k^{t,\tau}}{\tau\eta}$, $\Delta c_k=c_k^+-c_k$, then $w^{t+1}=w^t+\eta_g\,\frac1{|\mathcal U_t|}\sum\Delta_k$ and $c\leftarrow c+\frac{|\mathcal U_t|}{N}\cdot\frac1{|\mathcal U_t|}\sum\Delta c_k$. Memory: $O(Nd)$.
+\item[FedNova.] With $d_k=\Delta_k/\tau_k$ and $\tau_{\rm eff}=\sum\bar p_k\tau_k$: $w^{t+1}=w^t+\tau_{\rm eff}\sum\bar p_kd_k$. Plain FedAvg with unequal $\tau_k$ optimises the inconsistent objective $\sum_k\frac{p_k\tau_k}{\sum_jp_j\tau_j}F_k$ (Wang et al., 2020); normalising removes this bias.
+\item[FedAdam.] Pseudo-gradient $g_t=\sum\bar p_k\Delta_k$; $m_t=\beta_1m_{t-1}+(1-\beta_1)g_t$, $v_t=\beta_2v_{t-1}+(1-\beta_2)g_t^{\odot2}$; $w^{t+1}=w^t+\eta_g\,m_t/(\sqrt{v_t}+\epsilon)$.
+\end{description}
+
+\subsection{Proposed method: FedHAA}
+\emph{Heterogeneity-Aware Adaptive Aggregation} replaces $\bar p_k$ with data-dependent weights. Let $\bar\Delta=\sum_k\bar p_k\Delta_k$ and $\mathrm{div}_k=1-\cos(\Delta_k,\bar\Delta)\in[0,2]$, $\ell_k$ the client's mean local training loss, $r_k\in(0,1]$ a reliability score (exponential moving average of upload success, $r_k\leftarrow0.8r_k+0.2\,\mathbf 1[\text{delivered}]$). The unnormalised score is
+\begin{equation}s_k=n_k^{\,\sigma}\;\exp\!\Big(-\beta\,\frac{\mathrm{div}_k}{\operatorname{median}_j\mathrm{div}_j}\Big)\;\Big(1+\frac{\ell_k}{\bar\ell}\Big)^{\gamma}\;r_k,\qquad \tilde p_k=\frac{s_k}{\sum_js_j}.\end{equation}
+The reference $\bar\Delta$ is recomputed once with the first-pass weights, so a minority of outliers has less leverage over the consensus. Finally weights are clipped at $\kappa=$\texttt{cap} and renormalised (10 iterations; $\kappa\ge1/|\mathcal U_t|$ is enforced). Aggregation is $w^{t+1}=w^t+\sum_k\tilde p_k\Delta_k^t$. Each factor has a purpose: $\sigma<1$ damps dominant clients; the divergence term suppresses inconsistent or malicious updates; the loss term raises weight on clients the model currently serves badly (fairness); $r_k$ discounts unreliable clients; the cap bounds any single client's influence.
+\begin{proposition}[Well-posedness and bounded influence]$\tilde p$ lies in the simplex with $\max_k\tilde p_k\le\kappa$. Hence for any set $\mathcal M\subseteq\mathcal U_t$ of malicious clients, $\norm{\sum_{k\in\mathcal M}\tilde p_k\Delta_k}\le|\mathcal M|\,\kappa\,\max_k\norm{\Delta_k}$.\end{proposition}
+\begin{proof}Scores are positive and finite, so normalisation gives the simplex; clipping at $\kappa$ then renormalising never exceeds $\kappa$ after the final clip. The bound follows from the triangle inequality.\end{proof}
+\begin{conjecture}[Unproven]If $\tilde p$ differs from the target weights $p^\star$ by $\norm{\tilde p-p^\star}_1\le\varepsilon_t$, convergence of FedHAA to a stationary point of $\sum p^\star_kF_k$ holds up to an additive term of order $G\varepsilon_t$. We do not prove this; because $\tilde p$ depends on the iterate, the effective objective changes across rounds. FedHAA therefore trades possible bias toward the sample-weighted objective for robustness and fairness, and must be validated empirically.\end{conjecture}
+
+\section{Convergence context}
+\begin{theorem}[Li et al., ICLR 2020; informal restatement, not proved here]Let each $F_k$ be $L$-smooth and $\mu$-strongly convex, with stochastic-gradient variance $\sigma_k^2$ and $\norm{\nabla\ell}^2\le G^2$, $E$ local steps and full participation, step size $\eta_t=\frac{2}{\mu(\gamma+t)}$. Then
+\[\E F(w_T)-F^\star\le\frac{2\kappa}{\gamma+T}\Big(\frac{B}{\mu}+2L\norm{w_0-w^\star}^2\Big),\quad B=\sum_kp_k^2\sigma_k^2+6L\Gamma+8(E-1)^2G^2,\]
+where $\kappa=L/\mu$, $\gamma=\max\{8\kappa,E\}$ and $\Gamma=F^\star-\sum_kp_kF_k^\star\ge0$ measures heterogeneity.\end{theorem}
+The terms $6L\Gamma$ and $8(E-1)^2G^2$ show why heterogeneity and many local steps slow FedAvg. Communication complexity to reach accuracy $\epsilon$ is $O(1/\epsilon)$ rounds in this setting; compression multiplies per-round bytes by $b/32$ (quantization) or $k/d$ (sparsification) but, without error feedback, adds bias that can break this rate. The simulator's experiments are \emph{non-convex} (MLP) and thus outside the theorem's assumptions; theory guides, experiments decide.
+
+\section{Communication and system model}
+\paragraph{Bytes.} For model dimension $d$ the dense upload costs $4d$ bytes. With top-$k$ ($k$ kept coordinates) and $b$-bit quantization the cost is $k(b/8+4)+4$ bytes (indices are 4 bytes; $+4$ for the scale). Download per selected client is $4d$.
+\paragraph{Error feedback.} With compressor $\mathcal C$, client sends $\hat\Delta=\mathcal C(\Delta+e)$ and stores $e\leftarrow\Delta+e-\hat\Delta$, so dropped mass is delayed, not lost.
+\paragraph{Latency model.} Client $k$ with speed $s_k$ ($\log$-normal; stragglers $\times0.1$) needs $T_k=\frac{\tau_k c_0}{s_k}+a_k\big(L_0+\frac{8B_k}{W}\big)$, where $c_0=4$\,ms per step, $L_0$ latency, $W$ bandwidth, $B_k$ bytes and $a_k$ the number of upload attempts. With failure probability $f$ and $R$ retries, $\E[a]=\frac{1-f^{R+1}}{1-f}$ and the upload is lost with probability $f^{R+1}$. A client with $T_k$ above the deadline is dropped. Round time is $\max_{k\in\mathcal U_t}T_k$.
+\paragraph{Byzantine attacks.} A fraction of clients replace $\Delta_k$ by $-\lambda\Delta_k$ (sign-flip) or by Gaussian noise scaled by $3\lambda\,\mathrm{std}(\Delta_k)$.
+
+\section{Evaluation protocol}\label{sec:eval}
+\paragraph{Metrics.} Accuracy, macro-F1 $=\frac1C\sum_cF1_c$ and balanced accuracy $=\frac1C\sum_c\mathrm{recall}_c$ on a clean global test set; per-client validation accuracy $a_k$ on each client's own distribution; worst-client accuracy $\min_ka_k$; min:max ratio $\min a_k/\max a_k$; accuracy gap; 10th percentile; rounds and MB to reach a target accuracy; wall time and peak RSS.
+\paragraph{Protocol.} (i) Fix data and system seeds so every algorithm sees identical clients; (ii) run $\ge5$ seeds; (iii) tune $\eta$ (and $\mu$, $\eta_g$ for the relevant methods) per algorithm on a held-out seed, never on test seeds; (iv) report mean$\pm$std and a paired $t$-test, $t=\bar d/(s_d/\sqrt n)$ with $d_i=\mathrm{acc}^{\rm method}_i-\mathrm{acc}^{\rm baseline}_i$; apply Holm correction when comparing several methods; (v) report worst-client accuracy alongside the mean, since improvements in mean accuracy can hide harm to small clients.
+\paragraph{Suggested experiment grid.} $\alpha\in\{0.05,0.1,0.5,5\}$; participation $\{0.1,0.5,1\}$; dropout $\{0,0.3\}$; Byzantine fraction $\{0,0.1,0.2\}$; top-$k\in\{1,0.1,0.01\}$ with $b\in\{32,8\}$.
+
+\section{Software design}
+\begin{center}\begin{tikzpicture}[node distance=7mm,box/.style={draw=ink,rounded corners=2pt,fill=ink!8,minimum width=24mm,minimum height=8mm,font=\small,align=center},>=Stealth]
+\node[box](d){Data \& partition};\node[box,right=of d](c){Clients\\local SGD};\node[box,right=of c](k){Compress\\top-$k$, quant.};\node[box,right=of k](n){Network sim\\loss, delay};\node[box,right=of n](s){Server\\aggregate};
+\draw[->](d)--(c);\draw[->](c)--(k);\draw[->](k)--(n);\draw[->](n)--(s);\draw[->,dashed](s.south)--++(0,-8mm)-|(c.south);
+\end{tikzpicture}\end{center}
+\begin{center}\small\begin{tabular}{@{}ll@{}}\toprule Module & Responsibility\\\midrule
+\texttt{config.py} & YAML defaults and dotted overrides\\ \texttt{data.py} & dataset generation, partitioning, shifts, noise\\
+\texttt{algorithms.py} & server logic for six aggregators\\ \texttt{simulator.py} & round loop, client training, system effects, \texttt{History}\\
+\texttt{compression.py} & top-$k$, quantization, byte accounting\\ \texttt{metrics.py} & classification, fairness, significance\\
+\texttt{benchmark.py} & multi-seed runs and summary table\\ \texttt{viz.py}, \texttt{app.py}, \texttt{report.py} & dashboard and report\\\bottomrule\end{tabular}\end{center}
+\paragraph{Complexity.} Per round: client work $O(\tau_k d)$ per delivering client; server $O(|\mathcal U_t|d)$; SCAFFOLD adds $O(Nd)$ memory, error feedback $O(Nd)$.
+\paragraph{Usage.}
+\begin{lstlisting}
+pip install -r requirements.txt
+streamlit run app.py
+python run_experiment.py --algos fedavg fedhaa --seeds 5 --set data.alpha=0.1
+pytest -q
+\end{lstlisting}
+\paragraph{Reproducibility.} Seeds control data ($s$), system effects ($s{+}1$, $s{+}2$), model initialisation and per-client batch order ($s,t,k$); a test asserts identical runs. Histories are saved as JSON with the full configuration.
+
+\section{Limitations and threats to validity}
+\begin{itemize}[nosep]
+\item Synthetic Gaussian-mixture data are easy; conclusions must be re-checked on real benchmarks (e.g.\ EMNIST, CIFAR-10, FEMNIST) before publication.
+\item Single-process simulation: time is modelled, not measured on real networks. Flower can be added for distributed execution.
+\item Compression is applied to model deltas only; SCAFFOLD control variates travel uncompressed.
+\item FedHAA lacks a convergence proof (Conjecture~1) and is sensitive to $\beta,\gamma,\sigma,\kappa$; sweep and report sensitivity.
+\item Byzantine robustness is tested against two simple attacks only; adaptive attackers that mimic benign cosine similarity are not covered. Compare against Krum, trimmed mean and coordinate-wise median.
+\end{itemize}
+
+\begin{thebibliography}{9}\small
+\bibitem{mcmahan}McMahan et al., Communication-efficient learning of deep networks from decentralized data, AISTATS 2017.
+\bibitem{prox}Li et al., Federated optimization in heterogeneous networks, MLSys 2020.
+\bibitem{scaffold}Karimireddy et al., SCAFFOLD: stochastic controlled averaging for federated learning, ICML 2020.
+\bibitem{nova}Wang et al., Tackling the objective inconsistency problem in heterogeneous federated optimization, NeurIPS 2020.
+\bibitem{adaptive}Reddi et al., Adaptive federated optimization, ICLR 2021.
+\bibitem{li}Li et al., On the convergence of FedAvg on non-IID data, ICLR 2020.
+\bibitem{hsu}Hsu, Qi, Brown, Measuring the effects of non-identical data distribution for federated visual classification, 2019.
+\bibitem{krum}Blanchard et al., Machine learning with adversaries: Byzantine tolerant gradient descent, NeurIPS 2017.
+\bibitem{kairouz}Kairouz et al., Advances and open problems in federated learning, Found.\ Trends ML 2021.
+\end{thebibliography}
+\end{document}

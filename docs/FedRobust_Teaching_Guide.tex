@@ -1,0 +1,159 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,enumitem,xcolor,microtype,listings,tcolorbox}
+\usepackage[colorlinks=true,linkcolor=teal!60!black,urlcolor=teal!60!black]{hyperref}
+\tcbuselibrary{skins}
+\definecolor{ink}{HTML}{0F4C5C}
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{gray!8},frame=single,rulecolor=\color{gray!40},breaklines=true}
+\newtcolorbox{idea}[1]{colback=ink!6,colframe=ink,fonttitle=\bfseries,title=#1,boxrule=0.6pt,arc=2pt}
+\newtcolorbox{lab}[1]{colback=orange!8,colframe=orange!70!black,fonttitle=\bfseries,title=Lab: #1,boxrule=0.6pt,arc=2pt}
+\newtcolorbox{ex}{colback=gray!6,colframe=gray!60,fonttitle=\bfseries,title=Exercises,boxrule=0.6pt,arc=2pt}
+\newcommand{\norm}[1]{\lVert #1\rVert}
+\title{\textbf{Federated Learning: From Basics to Research}\\[4pt]\large Instructor's Teaching Guide built on the FedRobust project}
+\author{FedRobust Project}\date{\today}
+\begin{document}\maketitle
+\section*{How to use this guide}
+This guide takes students from ``what is machine learning on private data?'' to designing and testing a new aggregation rule. It has ten modules (about one 90-minute session each), a lab per module that uses the FedRobust code, exercises, a quiz bank with answers, a glossary and a reading list. Assumed background: Python, basic probability, gradient descent.
+
+\begin{center}\small\begin{tabular}{@{}clll@{}}\toprule Wk & Module & Level & Lab output\\\midrule
+1&0--1 Motivation, centralised vs.\ federated&Basic&Run the dashboard\\
+2&2--3 FedAvg and the local-update loop&Basic&Trace one round\\
+3&4 Non-IID data&Intermediate&$\alpha$ sweep\\
+4&5 Client drift and fixes&Intermediate&FedAvg vs.\ FedProx/SCAFFOLD\\
+5&6 Communication efficiency&Intermediate&Top-$k$/bits trade-off curve\\
+6&7 Unreliable and malicious clients&Advanced&Attack experiment\\
+7&8 Fairness and evaluation&Advanced&Worst-client analysis\\
+8&9 Research: designing FedHAA&Advanced&Ablation study\\\bottomrule\end{tabular}\end{center}
+
+\section*{Setup (all labs)}
+\begin{lstlisting}
+pip install -r requirements.txt
+streamlit run app.py                      # interactive exploration
+python run_experiment.py --algos fedavg --set train.rounds=20
+\end{lstlisting}
+
+%==================================================
+\section{Module 0--1: Why federated learning? (Basic)}
+\textbf{Objectives.} Explain why data stay on devices; contrast centralised and federated training; name the four main challenges.
+\begin{idea}{Core idea}
+Instead of moving data to the model, move the model to the data. Clients train locally; a server averages their model changes. Examples: next-word prediction on phones, hospitals training a shared diagnostic model, banks detecting fraud.\end{idea}
+\textbf{Centralised:} one pool, i.i.d.\ mini-batches, one fast machine. \textbf{Federated:} data are split across $N$ clients, \emph{not} i.i.d., clients are slow, unreliable and only some are online each round, and communication is the bottleneck.
+
+\textbf{Four challenges (memorise):} (1) statistical heterogeneity (non-IID), (2) communication cost, (3) system heterogeneity and failures, (4) privacy and security. FedRobust has experiments for 1--3 and a basic Byzantine test for 4; it does \emph{not} implement formal privacy (differential privacy, secure aggregation).
+\begin{ex}\begin{enumerate}[nosep]
+\item Give one reason federated learning might be \emph{worse} than centralised training on the same data.
+\item Why is ``privacy'' not guaranteed just because data stay on the device? (Hint: model updates can leak information.)
+\end{enumerate}\end{ex}
+\begin{lab}{Explore}Run the dashboard, press \emph{Run experiment} with FedAvg only. Find: global accuracy, traffic in MB, and which clients contributed in round 5.\end{lab}
+
+\section{Module 2--3: FedAvg step by step (Basic)}
+\textbf{Objectives.} Write the global objective; execute one FedAvg round by hand; explain the role of local epochs.
+\begin{idea}{The global objective}
+$F(w)=\sum_k p_kF_k(w)$ with $p_k=n_k/n$. Each client minimises only its own $F_k$. Weighting by $n_k$ makes the aggregate equal the loss over all pooled examples.\end{idea}
+\textbf{One round.} (1) Server picks a subset of clients. (2) Sends $w^t$. (3) Each client does a few SGD steps and returns $\Delta_k=w_k-w^t$. (4) Server sets $w^{t+1}=w^t+\sum_k\bar p_k\Delta_k$.
+
+\textbf{Worked example.} Two clients with $n_1=100$, $n_2=300$ return $\Delta_1=(2,0)$, $\Delta_2=(0,4)$. Weights $0.25,0.75$, so the update is $(0.5,3)$. The large client dominates the direction: a first hint of why weighting rules matter.
+\begin{ex}\begin{enumerate}[nosep]
+\item Compute the FedAvg update when $n=(50,50,100)$ and $\Delta=((1,1),(3,-1),(0,2))$.
+\item What happens to communication if we double local epochs? What might happen to accuracy?
+\end{enumerate}\end{ex}
+\begin{lab}{Trace a round}In \texttt{simulator.py} read \texttt{\_local} and \texttt{run}. Draw a flow diagram of one round and mark where dropout and compression happen.\end{lab}
+
+\section{Module 4: Non-IID data (Intermediate)}
+\textbf{Objectives.} Classify heterogeneity types; generate Dirichlet partitions; predict their effect.
+\begin{idea}{Types}
+Label skew ($P(y)$ differs), feature skew ($P(x|y)$), concept shift ($P(y|x)$), quantity skew ($n_k$). Real systems mix them.\end{idea}
+\textbf{Dirichlet partition.} For each class, draw proportions $\sim\mathrm{Dir}(\alpha)$ over clients. Intuition: $\alpha=100$ almost IID; $\alpha=0.1$ most clients see one or two classes. A client that has seen only class 3 will, after many local steps, predict class 3 for everything: the global average is pulled in conflicting directions.
+\begin{ex}\begin{enumerate}[nosep]
+\item Why does low $\alpha$ hurt more when local epochs are large?
+\item Which heterogeneity type could \emph{no} aggregation weighting fix? (Hint: concept shift---the same input has different correct labels.)
+\end{enumerate}\end{ex}
+\begin{lab}{$\alpha$ sweep}Run FedAvg with \texttt{data.alpha} in $\{0.05,0.1,0.5,5\}$ and five seeds; plot final accuracy and worst-client accuracy against $\alpha$. Expected: both fall as $\alpha$ drops, worst-client faster. Report what you actually see.\end{lab}
+
+\section{Module 5: Client drift and the optimizer family (Intermediate)}
+\textbf{Objectives.} Define client drift; explain each of FedProx, SCAFFOLD, FedNova, FedAdam in one sentence and one equation.
+\begin{center}\small\begin{tabular}{@{}lll@{}}\toprule Method & Problem it targets & Mechanism\\\midrule
+FedAvg & baseline & weighted mean of $\Delta_k$\\
+FedProx & drift & penalty $\frac\mu2\norm{w-w^t}^2$ keeps local models near global\\
+SCAFFOLD & drift & control variates $c,c_k$ correct each local gradient\\
+FedNova & unequal local steps & normalise $\Delta_k$ by $\tau_k$\\
+FedAdam & slow/noisy progress & Adam-style adaptive server step\\\bottomrule\end{tabular}\end{center}
+\begin{idea}{Why each costs something}FedProx adds a hyperparameter $\mu$; SCAFFOLD doubles communication in the original paper and stores state for every client (here control variates are not counted in traffic---a simplification you should discuss); FedAdam needs a tuned server learning rate.\end{idea}
+\begin{ex}\begin{enumerate}[nosep]
+\item If all clients run exactly the same number of steps, does FedNova differ from FedAvg? Explain.
+\item What does $\mu\to\infty$ do in FedProx?
+\end{enumerate}\end{ex}
+\begin{lab}{Benchmark}Run all six algorithms with \texttt{--seeds 5} at $\alpha=0.1$. Read the p-value column: which differences are significant? Tune the learning rate per algorithm before concluding anything.\end{lab}
+
+\section{Module 6: Communication efficiency (Intermediate)}
+\textbf{Objectives.} Compute bytes per round; explain sparsification, quantization and error feedback.
+\begin{idea}{Byte accounting}Dense upload is $4d$ bytes. Top-$k$ with $b$-bit values costs $k(b/8+4)+4$. For $d=3{,}000$, keeping 10\% at 8 bits costs $300\times5+4\approx1.5$\,KB instead of 12\,KB (8$\times$ less).\end{idea}
+\textbf{Error feedback} stores what compression discarded and adds it to the next update, so information is delayed rather than lost. Without it, aggressive top-$k$ often stalls.
+\begin{ex}\begin{enumerate}[nosep]
+\item Compute the compression ratio for top-$k=1\%$ with 4-bit values and $d=10^6$.
+\item With upload failure $f=0.3$ and 2 retries, what is the probability an upload is lost? ($0.3^3=0.027$.) Expected attempts?
+\end{enumerate}\end{ex}
+\begin{lab}{Pareto curve}Vary \texttt{comms.topk} and \texttt{comms.bits}; plot accuracy against cumulative MB. Identify the knee. Repeat with \texttt{comms.error\_feedback=false}.\end{lab}
+
+\section{Module 7: Unreliable and malicious clients (Advanced)}
+\textbf{Objectives.} Model dropout, stragglers, late joiners and Byzantine behaviour; analyse why the mean is fragile.
+\begin{idea}{Fragility of the mean}A single client sending $-\lambda\Delta$ with large $\lambda$ can reverse FedAvg's update, because the mean has a breakdown point of zero. Robust rules (median, trimmed mean, Krum) trade statistical efficiency for resilience, and are \emph{also} weakened under non-IID data because honest clients disagree legitimately.\end{idea}
+FedHAA discounts clients whose update direction disagrees with the consensus, caps each client's weight and tracks reliability. This helps against crude attacks but an attacker who mimics honest updates defeats it.
+\begin{ex}\begin{enumerate}[nosep]
+\item Why is ``far from the mean'' a poor malicious-client test when $\alpha$ is small?
+\item Design an attack that evades cosine-based filtering.
+\end{enumerate}\end{ex}
+\begin{lab}{Attack}Set \texttt{system.byz\_frac=0.2}. Compare FedAvg and FedHAA; in the \emph{Fairness \& robustness} tab read the average weight assigned to malicious clients. Repeat with \texttt{byz\_attack=noise} and with $\alpha=0.05$.\end{lab}
+
+\section{Module 8: Fairness and evaluation (Advanced)}
+\textbf{Objectives.} Choose metrics beyond mean accuracy; run valid statistical comparisons.
+\begin{idea}{Why worst-client matters}A model with 90\% mean accuracy can fail completely for a few small clients. Report worst-client accuracy, min:max ratio and the 10th percentile. For imbalanced classes use macro-F1 and balanced accuracy.\end{idea}
+\textbf{Good practice checklist:} same data for all methods; tune on separate seeds; $\ge5$ seeds; paired test with multiple-comparison correction; report negative results; release configs and seeds.
+\begin{ex}\begin{enumerate}[nosep]
+\item Two seeds gave p=0.49. What may you conclude? (Almost nothing: too few seeds.)
+\item Why is tuning on the test set invalid even in simulation?
+\end{enumerate}\end{ex}
+\begin{lab}{Fairness study}For FedAvg and FedHAA at $\alpha=0.1$, produce a table of mean, worst-client and min:max over 5 seeds.\end{lab}
+
+\section{Module 9: Research project---designing and testing FedHAA (Advanced)}
+\textbf{Objectives.} Turn an idea into a falsifiable hypothesis; run ablations; write up honestly.
+\begin{idea}{The FedHAA rule}$s_k=n_k^\sigma\exp(-\beta\,\mathrm{div}_k/\mathrm{med})\,(1+\ell_k/\bar\ell)^\gamma\,r_k$, clipped at \texttt{cap}. Hypothesis: it improves worst-client accuracy and robustness without hurting mean accuracy. This is \textbf{not established}; the code is a test bed.\end{idea}
+\textbf{Ablation plan.} Disable one factor at a time ($\sigma=1$; $\beta=0$; $\gamma=0$; \texttt{cap}$=1$) and measure the change in mean accuracy, worst-client accuracy and malicious weight across conditions. A factor that changes nothing should be removed.
+\textbf{Possible extensions.} Learn the weights (meta-gradient); replace cosine with norm-aware or Krum-style scores; theoretical analysis of the bias introduced by $\tilde p\ne p$; add differential privacy or secure aggregation; run on FEMNIST/CIFAR-10 with Flower.
+\begin{lab}{Ablation project}Deliver a 4-page report: hypothesis, setup, ablation table with confidence intervals, one failure case, and what you would change. Reward careful negative results.\end{lab}
+
+\section{Assessment}
+\textbf{Rubric (100):} correctness of derivations 25; experiment design and controls 25; statistical rigour 20; analysis honesty and limitations 20; clarity 10.
+
+\subsection*{Quiz bank (answers in italics)}
+\begin{enumerate}[nosep]
+\item Which quantity do clients send in FedAvg? \emph{The model update $\Delta_k$ (or weights), not raw data.}
+\item Smaller Dirichlet $\alpha$ means\ldots \emph{more label skew.}
+\item FedNova corrects\ldots \emph{objective inconsistency from unequal local steps.}
+\item True/false: top-$k$ without error feedback is unbiased. \emph{False.}
+\item What does worst-client accuracy reveal that mean accuracy hides? \emph{Harm to disadvantaged clients.}
+\item Why can a cap on aggregation weights help? \emph{It bounds any single client's (or attacker's) influence.}
+\item Which FedRobust components provide formal privacy? \emph{None; privacy mechanisms are future work.}
+\end{enumerate}
+
+\section*{Glossary}
+\begin{description}[nosep,leftmargin=1em]
+\item[Client drift] Local models diverging toward their own optima.
+\item[Dirichlet partition] Per-class random allocation of examples to clients controlled by $\alpha$.
+\item[Error feedback] Re-adding compression error to later updates.
+\item[Byzantine client] A client that sends arbitrary or adversarial updates.
+\item[Straggler] A slow client that may miss a deadline.
+\item[Gradient divergence] $\norm{\nabla F_k-\nabla F}$.
+\end{description}
+
+\section*{Reading list}
+\begin{enumerate}[nosep]
+\item McMahan et al., \emph{Communication-efficient learning of deep networks from decentralized data}, 2017 (FedAvg).
+\item Kairouz et al., \emph{Advances and open problems in federated learning}, 2021 (survey; start here).
+\item Li et al., \emph{Federated optimization in heterogeneous networks}, 2020 (FedProx).
+\item Karimireddy et al., \emph{SCAFFOLD}, 2020. \quad 5. Wang et al., \emph{FedNova}, 2020. \quad 6. Reddi et al., \emph{Adaptive federated optimization}, 2021.
+\item Li et al., \emph{On the convergence of FedAvg on non-IID data}, 2020.
+\item Hsu et al., \emph{Measuring the effects of non-identical data distribution}, 2019 (Dirichlet partitions).
+\item Blanchard et al., \emph{Krum}, 2017 (Byzantine robustness).
+\end{enumerate}
+\end{document}

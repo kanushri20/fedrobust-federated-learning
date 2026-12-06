@@ -166,10 +166,9 @@ make test
 Tests cover every partition mode, coverage/uniqueness of partitions, compression correctness, FedHAA weight validity and robustness, all six algorithms learning, bit-exact reproducibility for a fixed seed, and a combined stress scenario (dropout + late joiners + attackers + compression + failures). Seeds control data, system effects, model initialisation and batch order; every saved run stores its full configuration. CI runs the tests on each push.
 
 ## Documentation
-- [`docs/FedRobust_Technical.pdf`](docs/FedRobust_Technical.pdf) – mathematics, algorithms, evaluation protocol, design (LaTeX source included)
-- [`docs/FedRobust_Teaching_Guide.pdf`](docs/FedRobust_Teaching_Guide.pdf) – 10-module course from basics to research, with labs and quiz
+- [`docs/FedRobust_Technical.pdf`](docs/FedRobust_Technical.pdf) – mathematics, algorithms, evaluation protocol, design 
 - [`docs/FedRobust_Presentation.pptx`](docs/FedRobust_Presentation.pptx) – overview slides
-- Rebuild the PDFs with `make docs` (needs a LaTeX installation).
+
 
 ## Limitations
 - Data are a **synthetic** Gaussian-mixture task; conclusions need re-checking on real benchmarks (EMNIST, CIFAR-10, FEMNIST).
